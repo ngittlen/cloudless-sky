@@ -34,6 +34,11 @@ export function AtmosphereMetricsScope({
   return <ScopeContext value={scope}>{children}</ScopeContext>
 }
 
+/** Whether this Atmosphere surface is focused, foregrounded, and selected. */
+export function useAtmosphereIsActive() {
+  return useContext(ScopeContext)?.isActive ?? false
+}
+
 /** The tab and surface to log, or undefined outside Atmosphere. */
 export function useAtmosphereMetricContext() {
   const scope = useContext(ScopeContext)
@@ -55,8 +60,9 @@ export function useAtmosphereContentContext() {
 export function useLogContentPress() {
   const ax = useAnalytics()
   const content = useAtmosphereContentContext()
-  return (target: 'external' | 'photoDialog') => {
-    if (content) ax.metric('atmosphere:content:press', {...content, target})
+  return (destination: 'external' | 'photoDialog') => {
+    if (content)
+      ax.metric('atmosphere:content:press', {...content, destination})
   }
 }
 
@@ -91,12 +97,18 @@ export function AtmosphereMetricsRestore({
   )
 }
 
-/** Gives a content card's presses, menu and dialog their attribution. */
+/**
+ * Gives a content card's presses, menu and dialog their attribution. Without
+ * an `item` they log nothing.
+ */
 export function AtmosphereContentItem({
   children,
-  ...item
-}: Item & {children: React.ReactNode}) {
-  return <ItemContext value={item}>{children}</ItemContext>
+  item,
+}: {
+  item: Item | undefined
+  children: React.ReactNode
+}) {
+  return <ItemContext value={item ?? null}>{children}</ItemContext>
 }
 
 /**
@@ -157,5 +169,5 @@ export function useLogContentImpression<T>(
 }
 
 function impressionKey(item: Item) {
-  return `${item.contentType}:${item.contentId}`
+  return item.uri
 }

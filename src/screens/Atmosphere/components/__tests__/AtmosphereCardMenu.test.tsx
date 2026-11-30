@@ -1,5 +1,6 @@
 import {fireEvent, render, screen} from '@testing-library/react-native'
 
+import {AtmosphereFeedbackProvider} from '#/screens/Atmosphere/feedback'
 import {
   AtmosphereContentItem,
   AtmosphereMetricsScope,
@@ -9,14 +10,19 @@ import {type app, place, site, social} from '#/lexicons'
 import {AtmosphereCardMenu} from '../AtmosphereCardMenu'
 
 const mockOpenLink = jest.fn()
+const mockUseOpenLink = jest.fn(
+  (_opts?: {preferNativeApp?: boolean}) => mockOpenLink,
+)
 const mockNavigate = jest.fn()
-const mockOpenReport = jest.fn()
+const mockOpenReport = jest.fn((_value: unknown) => {})
 const mockShareUrl = jest.fn()
 const mockOpenComposer = jest.fn()
 const mockRequireAuth = jest.fn((fn: () => unknown) => fn())
 const mockOpenSendViaChat = jest.fn()
 const mockMetric = jest.fn()
 const mockMenuOpen = jest.fn()
+const mockSendFeedback = jest.fn()
+let mockFeedbackEnabled = false
 let mockMenuControl: {open: () => void} | undefined
 let mockHasSession = true
 let mockHasFullAccess = true
@@ -24,6 +30,7 @@ let mockIsWeb = false
 
 /* Report availability relies on real CID validation, which the repo mocks. */
 jest.unmock('multiformats/cid')
+jest.mock('#/features/feedFeedback', () => ({useFeedFeedbackCore: jest.fn()}))
 jest.mock('#/analytics', () => ({
   useAnalytics: () => ({metric: mockMetric}),
 }))
@@ -40,7 +47,7 @@ jest.mock('#/env', () => ({
   },
 }))
 jest.mock('#/lib/hooks/useOpenLink', () => ({
-  useOpenLink: () => mockOpenLink,
+  useOpenLink: (opts?: {preferNativeApp?: boolean}) => mockUseOpenLink(opts),
 }))
 jest.mock('#/lib/hooks/useOpenComposer', () => ({
   useOpenComposer: () => ({openComposer: mockOpenComposer}),
@@ -285,7 +292,12 @@ function renderMenu(
     author: withAuthor ? author : undefined,
     children,
   } as unknown as React.ComponentProps<typeof AtmosphereCardMenu>
-  return render(<AtmosphereCardMenu {...props} />)
+  return render(
+    <AtmosphereFeedbackProvider
+      value={mockFeedbackEnabled ? mockSendFeedback : undefined}>
+      <AtmosphereCardMenu {...props} />
+    </AtmosphereFeedbackProvider>,
+  )
 }
 
 beforeEach(() => {
@@ -294,6 +306,7 @@ beforeEach(() => {
   mockHasFullAccess = true
   mockIsWeb = false
   mockDevMode = false
+  mockFeedbackEnabled = false
 })
 
 describe.each([
@@ -393,6 +406,9 @@ describe.each([
     it('opens the external uri', () => {
       renderMenu(type)
 
+      expect(mockUseOpenLink).toHaveBeenCalledWith({
+        preferNativeApp: type === 'photo',
+      })
       fireEvent.press(screen.getByLabelText(viewLabel))
       expect(mockOpenLink).toHaveBeenCalledWith(view.uri)
     })
@@ -516,6 +532,75 @@ it('does not offer reports when the callsite allows no record types', () => {
   expect(screen.queryByLabelText('Report this article')).toBeNull()
 })
 
+describe('AtmosphereCardMenu recommendation feedback', () => {
+  beforeEach(() => {
+    mockFeedbackEnabled = true
+  })
+
+  it('renders direct native menu items independently of reporting availability', () => {
+    renderMenu('article', {}, undefined, [])
+    fireEvent.press(screen.getByRole('menuitem', {name: 'Show more like this'}))
+    fireEvent.press(screen.getByRole('menuitem', {name: 'Show less like this'}))
+    expect(mockSendFeedback.mock.calls).toEqual([
+      ['app.bsky.feed.defs#requestMore'],
+      ['app.bsky.feed.defs#requestLess'],
+    ])
+  })
+
+  it.each(['article', 'photo'] as const)(
+    'omits %s recommendation controls without an enabled item scope',
+    type => {
+      mockFeedbackEnabled = false
+      renderMenu(type)
+      expect(
+        screen.queryByRole('menuitem', {name: 'Show more like this'}),
+      ).toBeNull()
+      expect(
+        screen.queryByRole('menuitem', {name: 'Show less like this'}),
+      ).toBeNull()
+    },
+  )
+
+  it('omits recommendation controls when signed out', () => {
+    mockHasSession = false
+    renderMenu('photo')
+    expect(
+      screen.queryByRole('menuitem', {name: 'Show more like this'}),
+    ).toBeNull()
+    expect(
+      screen.queryByRole('menuitem', {name: 'Show less like this'}),
+    ).toBeNull()
+  })
+
+  it('sends existing share and clickthrough signals while actions retain the external URL', () => {
+    renderMenu('article')
+    fireEvent.press(screen.getByRole('menuitem', {name: 'Share'}))
+    fireEvent.press(screen.getByRole('menuitem', {name: 'View article'}))
+    fireEvent.press(screen.getByRole('menuitem', {name: 'View author profile'}))
+    expect(mockSendFeedback.mock.calls).toEqual([
+      ['app.bsky.feed.defs#interactionShare'],
+      ['app.bsky.feed.defs#clickthroughItem'],
+      ['app.bsky.feed.defs#clickthroughAuthor'],
+    ])
+    expect(mockShareUrl).toHaveBeenCalledWith(view.uri)
+    expect(mockOpenLink).toHaveBeenCalledWith(view.uri)
+  })
+
+  it('sends report feedback only after successful submission, with its reason', () => {
+    renderMenu('article')
+    fireEvent.press(screen.getByRole('menuitem', {name: 'Report this article'}))
+    expect(mockSendFeedback).not.toHaveBeenCalled()
+    const {onAfterSubmit} = mockOpenReport.mock.calls[0][0] as {
+      onAfterSubmit: (report: {reason: string}) => void
+    }
+    onAfterSubmit({reason: 'tools.ozone.report.defs#reasonMisleadingSpam'})
+    expect(mockSendFeedback).toHaveBeenCalledWith(
+      'app.bsky.feed.defs#interactionUnspecced',
+      {type: 'report', reason: 'tools.ozone.report.defs#reasonMisleadingSpam'},
+    )
+  })
+})
+
 describe('AtmosphereCardMenu dev mode', () => {
   const copyLabels = () =>
     screen
@@ -551,8 +636,9 @@ describe('AtmosphereCardMenu dev mode', () => {
 
 describe('AtmosphereCardMenu metrics', () => {
   const card = {
-    contentType: 'gallery',
-    contentId: view.uri,
+    uri: galleryRef.uri,
+    collection: social.grain.gallery.$type,
+    authorDid: 'did:plc:6ayddqghxhciedbaofoxkcbs',
     position: 2,
   } as const
   const context = {tab: 'following', surface: 'tab', ...card}
@@ -560,7 +646,7 @@ describe('AtmosphereCardMenu metrics', () => {
   function renderInCard() {
     render(
       <AtmosphereMetricsScope tab="following" surface="tab" isActive={false}>
-        <AtmosphereContentItem {...card}>
+        <AtmosphereContentItem item={card}>
           <AtmosphereCardMenu
             type="photo"
             item={items.photo as never}
