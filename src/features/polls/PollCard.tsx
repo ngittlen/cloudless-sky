@@ -5,6 +5,7 @@ import {plural} from '@lingui/core/macro'
 import {Trans, useLingui} from '@lingui/react/macro'
 
 import {createHitslop} from '#/lib/constants'
+import {isRTLText} from '#/lib/strings/text-direction'
 import {useTickEveryMinute} from '#/state/shell'
 import {formatCount} from '#/view/com/util/numeric/format'
 import {atoms as a, useTheme} from '#/alf'
@@ -12,6 +13,11 @@ import {Button, ButtonText} from '#/components/Button'
 import * as Toggle from '#/components/forms/Toggle'
 import * as Prompt from '#/components/Prompt'
 import {Text} from '#/components/Typography'
+import {
+  compositeColor,
+  getPollThemeColors,
+  getPollThemeShades,
+} from '#/features/polls/themes'
 import {type PollView} from '#/features/polls/types'
 import {getVotePercents} from '#/features/polls/util'
 
@@ -67,6 +73,7 @@ export function PollCard({
   const percents = getVotePercents(poll.options.map(o => o.voteCount))
   // The fill grows only right after voting, not every time results show
   const [justVoted, setJustVoted] = useState(false)
+  const colors = usePollColors(poll.theme)
 
   return (
     <View testID="pollCard" style={[a.gap_md]}>
@@ -92,9 +99,12 @@ export function PollCard({
                   canVote
                     ? l`Vote for ${option.text}`
                     : l({
-                        message: `${option.text}, ${percentLabel}`,
+                        message: plural(option.voteCount, {
+                          one: `${option.text}, ${percentLabel}, # vote`,
+                          other: `${option.text}, ${percentLabel}, # votes`,
+                        }),
                         comment:
-                          'Poll option and its share of the votes, e.g. “Dogs, 42%”',
+                          'Poll option, its share of the votes, and its vote count, e.g. “Dogs, 42%, 389 votes”',
                       })
                 }>
                 {({focused}) =>
@@ -111,7 +121,7 @@ export function PollCard({
                         {
                           minHeight: ROW_HEIGHT,
                           borderWidth: BORDER_WIDTH,
-                          borderColor: t.palette.contrast_800,
+                          borderColor: colors.line,
                         },
                         focused && {
                           backgroundColor: t.palette.primary_25,
@@ -125,7 +135,8 @@ export function PollCard({
                           a.flex_1,
                           a.text_md,
                           a.font_semi_bold,
-                          {color: t.palette.contrast_800},
+                          {color: colors.line},
+                          isRTLText(option.text) && a.text_right,
                         ]}>
                         {option.text}
                       </Text>
@@ -136,6 +147,7 @@ export function PollCard({
                       percent={percent}
                       percentLabel={percentLabel}
                       isMine={option.index === votedOption}
+                      colors={colors}
                       // A failed vote clears votedOption, so it can't animate later
                       animate={justVoted && votedOption !== undefined}
                     />
@@ -147,8 +159,16 @@ export function PollCard({
         </View>
       </Toggle.Group>
 
-      <View style={[a.flex_row, a.align_center, a.justify_between]}>
-        <Text style={[a.text_sm, t.atoms.text_contrast_medium]}>
+      {/* At large text sizes, Close poll wraps below rather than squeezing the text */}
+      <View
+        style={[
+          a.flex_row,
+          a.flex_wrap,
+          a.align_center,
+          a.justify_between,
+          a.gap_sm,
+        ]}>
+        <Text style={[a.flex_shrink, a.text_sm, t.atoms.text_contrast_medium]}>
           {plural(poll.totalVotes, {
             one: `${formattedVotes} vote`,
             other: `${formattedVotes} votes`,
@@ -164,6 +184,8 @@ export function PollCard({
             size="tiny"
             variant="ghost"
             color="secondary"
+            // Cancels the label's padding, so it lines up with the card's edge
+            style={{marginHorizontal: -10}}
             onPress={() => closePromptControl.open()}>
             <ButtonText>
               <Trans>Close poll</Trans>
@@ -182,6 +204,34 @@ export function PollCard({
       />
     </View>
   )
+}
+
+/**
+ * The card's colors for its theme. The card itself stays neutral; the theme
+ * shows on the options and results.
+ */
+function usePollColors(theme: string | undefined) {
+  const t = useTheme()
+  const isLight = t.name === 'light'
+  const themeColors = getPollThemeColors(theme)
+  const shades = themeColors && getPollThemeShades(themeColors, isLight)
+  return {
+    /** Option outlines and text, and the viewer's percentage. */
+    line: shades?.line ?? t.palette.contrast_800,
+    /** The viewer's vote. */
+    mineFill: shades?.fill ?? t.palette.contrast_800,
+    /** Text on `mineFill`. */
+    onMineFill: themeColors ? t.palette.white : t.atoms.bg.backgroundColor,
+    /**
+     * Other options' share. The pastel tints suit light mode; darker modes use
+     * a faint wash of the color, so text on it stays readable.
+     */
+    otherFill: themeColors
+      ? isLight
+        ? themeColors.tint
+        : compositeColor(themeColors.strong, 0.16, t.atoms.bg.backgroundColor)
+      : t.atoms.bg_contrast_50.backgroundColor,
+  }
 }
 
 function formatTimeLeft(msLeft: number) {
@@ -206,6 +256,7 @@ function ResultRow({
   percent,
   percentLabel,
   isMine,
+  colors,
   animate,
 }: {
   text: string
@@ -213,6 +264,7 @@ function ResultRow({
   percentLabel: string
   /** The viewer's own vote, drawn in the strong fill. */
   isMine: boolean
+  colors: ReturnType<typeof usePollColors>
   /** Grow the fill from empty when the row appears. */
   animate: boolean
 }) {
@@ -223,7 +275,7 @@ function ResultRow({
   const renderContent = (onFill: boolean) => {
     const textColor = isMine
       ? onFill
-        ? t.atoms.bg.backgroundColor
+        ? colors.onMineFill
         : t.atoms.text.color
       : t.atoms.text_contrast_medium.color
     return (
@@ -245,6 +297,7 @@ function ResultRow({
             a.text_md,
             isMine && a.font_semi_bold,
             {color: textColor},
+            isRTLText(text) && a.text_right,
           ]}>
           {text}
         </Text>
@@ -253,7 +306,7 @@ function ResultRow({
             a.text_sm,
             isMine && a.font_bold,
             {
-              color: isMine && !onFill ? t.palette.contrast_800 : textColor,
+              color: isMine && !onFill ? colors.line : textColor,
               fontVariant: ['tabular-nums'],
             },
           ]}>
@@ -284,9 +337,7 @@ function ResultRow({
             bottom: 0,
             left: 0,
             width: `${percent}%`,
-            backgroundColor: isMine
-              ? t.palette.contrast_800
-              : t.atoms.bg_contrast_50.backgroundColor,
+            backgroundColor: isMine ? colors.mineFill : colors.otherFill,
           },
           animate &&
             !reducedMotion && {
