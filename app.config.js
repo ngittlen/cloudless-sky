@@ -74,6 +74,12 @@ module.exports = function (_config) {
       userInterfaceStyle: 'automatic',
       primaryColor: '#006AFF',
       ios: {
+        /*
+         * SDK 59 prebuilds iOS with Swift Package Manager by default. Several
+         * of our native deps (e.g. react-native-mmkv, react-native-webview)
+         * can't be built with it yet - see APP-4320.
+         */
+        useCocoaPods: true,
         supportsTablet: true,
         bundleIdentifier: 'xyz.blueskyweb.app',
         appleTeamId: process.env.EXPO_APPLE_TEAM_ID,
@@ -458,6 +464,7 @@ module.exports = function (_config) {
         './plugins/withAndroidStylesAccentColorPlugin.js',
         './plugins/withAndroidNoJitpackPlugin.js',
         './plugins/withAndroidPreparedTextLayoutPlugin.js',
+        './plugins/withAndroidEarlyReactHostStartPlugin.js',
         './plugins/withAndroidComposeVersion.js',
         './plugins/withIOSWindowingControlStyle.js',
         './plugins/shareExtension/withShareExtensions.js',
